@@ -1,2 +1,154 @@
-# Hackathon-Captions-With-Intentions
-India Hackathon Project
+# OpenCaptions
+
+*India Hackathon project: Captions With Intentions (Two Circles). Built on the open-source [OpenCaptions](https://github.com/broomva/opencaptions) toolchain.*
+
+> Feel the film. Render the intent.
+
+Open-source video understanding pipeline that generates [Caption with Intention (CWI)](https://www.captionwithintention.org/) compliant captions by extracting cinematic intent from video.
+
+## What is this?
+
+Caption with Intention won an Oscar (2025) and two Cannes Lions Grand Prix. It transforms flat, static captions into expressive visual storytelling through:
+
+- **Attribution** — color-coded speaker identification
+- **Synchronization** — word-by-word animation synced to speech
+- **Intonation** — variable font weight and size conveying pitch, volume, and emotion
+
+OpenCaptions is the first programmatic toolchain for CWI. Point it at a video, and it extracts intent — pitch, volume, emotion, emphasis, sarcasm, pacing — then renders that felt experience as CWI visual language.
+
+## Quick Start
+
+```bash
+# Install faster-whisper for transcription
+pip install faster-whisper
+
+# Raw video in, captioned MP4 out (generate + burn-in, portrait aware)
+npx opencaptions caption film.mp4
+
+# Or use the local web UI: pick a file, set layout, preview a frame, burn
+npx opencaptions ui
+
+# Generate CWI captions only
+npx opencaptions generate film.mp4
+
+# Preview in terminal (with speaker colors)
+npx opencaptions preview film.cwi.json
+
+# Validate against CWI spec
+npx opencaptions validate film.cwi.json
+
+# Export to WebVTT, ASS, After Effects, or Premiere Pro
+npx opencaptions export film.cwi.json --format webvtt
+npx opencaptions export film.cwi.json --format ass --width 1920 --height 1080
+# Add --box for one translucent Midnight box behind each caption (libass BorderStyle 4)
+npx opencaptions export film.cwi.json --format ae-json
+npx opencaptions export film.cwi.json --format premiere-xml
+
+# Burn-in ASS subtitles via FFmpeg
+ffmpeg -i film.mp4 -vf "subtitles=film.ass:fontsdir=./fonts" out.mp4
+```
+
+## How It Works
+
+```
+Video → Transcription (Whisper) → Speaker Diarization → Intent Extraction → CWI Mapping → Validation
+         word timestamps           who speaks when       pitch, volume,      weight, size,   12-rule
+                                                         emotion, emphasis   emphasis, color  scoring
+```
+
+Each dependency you install makes the captions feel more:
+
+| Install | What improves |
+|---------|--------------|
+| `pip install faster-whisper` | Word-level transcription with timestamps |
+| `pip install praat-parselmouth` | Real pitch/volume → weight/size vary per word |
+| `pip install librosa` | Speech rate, pause detection, energy-based segmentation |
+| `pip install pyannote-audio` | Multi-speaker detection → each speaker gets their own color |
+| `pip install fer opencv-python-headless` | Facial emotion → valence/arousal in captions |
+
+## Packages
+
+| Package | Description |
+|---------|-------------|
+| `@opencaptions/types` | Core TypeScript types + JSON Schema + constants |
+| `@opencaptions/spec` | 12-rule CWI validation engine (ATT/SYN/INT/FCC) |
+| `@opencaptions/layout` | Word geometry engine (Pretext-compatible) |
+| `@opencaptions/pipeline` | Orchestrator + RulesMapper + voice profiling |
+| `@opencaptions/backend-av` | V1: Whisper + pyannote + parselmouth + FER |
+| `@opencaptions/renderer` | Terminal renderer + WebVTT + AE/Premiere export |
+| `@opencaptions/tracing` | Opt-in anonymous telemetry + correction data |
+| `@opencaptions/mcp` | MCP server for AI agent integration |
+| `opencaptions` | Bun CLI |
+
+## CLI Commands
+
+```
+opencaptions ui [--port <n>] [--no-open]                    # Local web UI
+opencaptions caption <video> [--output <out.mp4>] [--regen] # Generate + burn in captions
+opencaptions generate <video> [--output <file.cwi.json>] [--backend av|tribe] [--reference-text <file>]
+opencaptions review <file.cwi.json> [--output <review.txt>] # Editable file: words, speakers, *emphasis*
+opencaptions apply <file.cwi.json> <review.txt> [--video <video>]  # Apply fixes, record corrections, re-burn
+opencaptions burn <video> [--cwi <file.cwi.json>] [--output <out.mp4>]
+opencaptions validate <file.cwi.json>                       # Score against CWI spec
+opencaptions preview <file.cwi.json>                        # Terminal preview with colors
+opencaptions export <file.cwi.json> --format <fmt>          # WebVTT, ASS, AE, Premiere
+opencaptions telemetry [show|on|off]                        # Manage telemetry
+opencaptions setup                                          # Install Python deps
+opencaptions doctor                                         # Verify components
+```
+
+Layout flags (`caption`, `burn`, `apply`, `export --format ass`): `--margin-v <px>`,
+`--position top|middle|bottom`, `--max-chars <n>`, `--font-size <px>`, `--margin-l/--margin-r <px>`,
+`--font <name>`, `--box`, `--fonts-dir <dir>` (folder with Roboto Flex).
+
+## CWI Document Format (`.cwi.json`)
+
+```json
+{
+  "$schema": "https://opencaptions.tools/schema/cwi/1.0.json",
+  "version": "1.0",
+  "cast": [
+    { "id": "S0", "name": "Elara", "color": "#6B8AFF", "voice_profile": { ... } }
+  ],
+  "captions": [
+    {
+      "id": "cap_001",
+      "start": 5.2, "end": 8.4,
+      "speaker_id": "S0",
+      "words": [
+        { "text": "I", "start": 5.2, "end": 5.4, "weight": 400, "size": 1.0, "emphasis": false },
+        { "text": "never", "start": 5.4, "end": 5.9, "weight": 700, "size": 1.2, "emphasis": true }
+      ]
+    }
+  ]
+}
+```
+
+## Development
+
+```bash
+git clone https://github.com/Two-Circles/Hackathon-Captions-With-Intentions
+cd Hackathon-Captions-With-Intentions
+bun install
+turbo build
+bun test
+```
+
+## Integrations
+
+- **[OpenMontage](https://github.com/calesthio/OpenMontage)** — CWI tool + skill pack for the agentic video production orchestrator
+- **MCP Server** — AI agents (Claude, GPT) can generate CWI captions via `@opencaptions/mcp`
+- **After Effects** — ExtendScript export with keyframed animations
+- **Premiere Pro** — FCP XML import with styled caption tracks
+
+## Architecture
+
+The pipeline uses pluggable backends with three mapper versions:
+
+- **V1 RulesMapper** (shipped) — `pitch → weight`, `volume → size`, pure math
+- **V2 LearnedMapper** (planned) — Neural network trained on human correction data
+- **V3 NeuralMapper** (planned) — TRIBE v2 brain activations → CWI styling
+
+## License
+
+MIT
