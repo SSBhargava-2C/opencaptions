@@ -38,6 +38,40 @@ def extract_audio(video_path: str) -> str:
     return audio_path
 
 
+# Newest first. Both are gated on Hugging Face: the account must accept their terms once.
+PYANNOTE_MODELS = [
+    "pyannote/speaker-diarization-community-1",
+    "pyannote/speaker-diarization-3.1",
+]
+
+
+def load_pyannote_pipeline(Pipeline, hf_token):
+    """Load the first available pyannote pipeline.
+
+    Works with pyannote.audio 3.x (`use_auth_token`) and 4.x (`token`). With no token
+    given, huggingface_hub falls back to a cached `hf auth login`.
+    """
+    last_error = None
+    for model in PYANNOTE_MODELS:
+        for kwarg in ("token", "use_auth_token"):
+            try:
+                kwargs = {kwarg: hf_token} if hf_token else {}
+                print(f"Loading {model}...", file=sys.stderr)
+                return Pipeline.from_pretrained(model, **kwargs)
+            except TypeError as e:  # this pyannote version uses the other kwarg name
+                last_error = e
+                continue
+            except Exception as e:
+                last_error = e
+                break
+    raise ImportError(
+        f"Cannot load a pyannote model: {last_error}\n"
+        "You need a Hugging Face token and must accept the terms on the model pages "
+        "(pyannote/speaker-diarization-community-1, pyannote/segmentation-3.0). "
+        "Then run: hf auth login   (or set HF_TOKEN)"
+    )
+
+
 def diarize_with_pyannote(audio_path: str) -> list[dict]:
     """Run pyannote-audio speaker diarization."""
     try:
@@ -45,29 +79,23 @@ def diarize_with_pyannote(audio_path: str) -> list[dict]:
     except ImportError:
         raise ImportError("pyannote.audio not installed")
 
-    print("Loading pyannote diarization pipeline...", file=sys.stderr)
-
-    # Try to use HuggingFace token for pyannote models
     hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-
-    try:
-        pipeline = Pipeline.from_pretrained(
-            "pyannote/speaker-diarization-3.1",
-            use_auth_token=hf_token,
-        )
-    except Exception as e:
-        # Fallback: try without auth (for cached models)
-        print(f"Warning: Could not load with auth token: {e}", file=sys.stderr)
-        try:
-            pipeline = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1")
-        except Exception as e2:
-            raise ImportError(
-                f"Cannot load pyannote model: {e2}\n"
-                "Set HF_TOKEN env var or run: huggingface-cli login"
-            )
+    pipeline = load_pyannote_pipeline(Pipeline, hf_token)
 
     print("Running diarization...", file=sys.stderr)
-    diarization = pipeline(audio_path)
+    # Hand pyannote the decoded waveform: pyannote 4 otherwise decodes with torchcodec,
+    # which needs specific FFmpeg shared libraries.
+    import librosa
+    import torch
+
+    samples, sample_rate = librosa.load(audio_path, sr=16000, mono=True)
+    audio = {"waveform": torch.from_numpy(samples).unsqueeze(0), "sample_rate": sample_rate}
+    # Optional hint from the producer: knowing "two speakers" greatly improves accuracy.
+    hint = os.environ.get("OPENCAPTIONS_NUM_SPEAKERS", "").strip()
+    kwargs = {"num_speakers": int(hint)} if hint.isdigit() and int(hint) > 0 else {}
+    result = pipeline(audio, **kwargs)
+    # pyannote 4 returns an output object; 3.x returns the annotation directly.
+    diarization = getattr(result, "speaker_diarization", result)
 
     # Convert to segments
     segments = []

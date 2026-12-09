@@ -9,11 +9,20 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { exportASS } from "@opencaptions/renderer";
 import type { CWIDocument } from "@opencaptions/types";
+import { type TextEdit, applyTextEdits } from "./review.js";
+import { type SpeakerEdits, applySpeakerEdits } from "./speakers.js";
 import { UI_HTML } from "./ui-page.js";
 import { probeDuration, probeVideo, renderFrame } from "./video.js";
 
@@ -30,6 +39,8 @@ export type UiOptions = {
 	referenceText?: string;
 	output?: string;
 	regen?: boolean;
+	/** Hint for automatic speaker detection. */
+	speakers?: number;
 };
 
 const POSITIONS = new Set(["top", "middle", "bottom"]);
@@ -63,6 +74,7 @@ export function parseUiOptions(raw: unknown): UiOptions {
 		referenceText: text(o.referenceText),
 		output: text(o.output),
 		regen: o.regen === true,
+		speakers: finiteNumber(o.speakers, "Number of speakers", 1, 99),
 	};
 }
 
@@ -150,11 +162,14 @@ function serveFile(path: string, req: Request): Response {
 
 export function startUiServer(port: number): { url: string; stop: () => void } {
 	const jobs = new Map<string, Job>();
+	/** Source videos the page may stream back for the speaker panel, keyed by random id. */
+	const sources = new Map<string, string>();
 	const cliEntry = process.argv[1];
 
 	function startJob(video: string, o: UiOptions): Job {
 		const args = [cliEntry, "caption", video];
 		if (o.regen) args.push("--regen");
+		if (o.speakers !== undefined) args.push("--speakers", String(Math.round(o.speakers)));
 		if (o.referenceText) args.push("--reference-text", resolve(o.referenceText));
 		if (o.output) args.push("--output", resolve(o.output));
 		args.push(...layoutFlags(o));
@@ -208,6 +223,12 @@ export function startUiServer(port: number): { url: string; stop: () => void } {
 			return serveFile(job.output, req);
 		}
 
+		if (req.method === "GET" && url.pathname.startsWith("/api/source/")) {
+			const path = sources.get(url.pathname.slice("/api/source/".length));
+			if (!path || !existsSync(path)) return new Response("Not found", { status: 404 });
+			return serveFile(path, req);
+		}
+
 		if (req.method !== "POST" || !req.headers.get("content-type")?.includes("application/json")) {
 			return new Response("Not found", { status: 404 });
 		}
@@ -230,6 +251,52 @@ export function startUiServer(port: number): { url: string; stop: () => void } {
 					hasCaptions: captions !== null,
 					captions,
 				});
+			}
+
+			if (url.pathname === "/api/captions") {
+				const cwi = cwiPathFor(video);
+				if (!existsSync(cwi))
+					return json({ error: "No captions yet. Run once to generate them." }, 409);
+				const doc = JSON.parse(readFileSync(cwi, "utf-8")) as CWIDocument;
+				let sourceId = [...sources.entries()].find(([, p]) => p === video)?.[0];
+				if (!sourceId) {
+					sourceId = crypto.randomUUID();
+					sources.set(sourceId, video);
+				}
+				return json({
+					sourceId,
+					cast: doc.cast.map((s) => ({ id: s.id, name: s.name, color: s.color })),
+					captions: doc.captions.map((c, index) => ({
+						index,
+						start: c.start,
+						end: c.end,
+						speaker: c.speaker_id,
+						text: c.words.map((w) => (w.emphasis ? `*${w.text}*` : w.text)).join(" "),
+					})),
+				});
+			}
+
+			if (url.pathname === "/api/speakers") {
+				const cwi = cwiPathFor(video);
+				if (!existsSync(cwi))
+					return json({ error: "No captions yet. Run once to generate them." }, 409);
+				const doc = JSON.parse(readFileSync(cwi, "utf-8")) as CWIDocument;
+				const edits = body as unknown as Partial<SpeakerEdits>;
+				if (!Array.isArray(edits.cast) || !Array.isArray(edits.assignments)) {
+					return json({ error: "Expected cast and assignments" }, 400);
+				}
+				const result = applySpeakerEdits(doc, { cast: edits.cast, assignments: edits.assignments });
+				const texts = (body as { texts?: TextEdit[] }).texts;
+				let textsChanged = 0;
+				if (texts !== undefined) {
+					if (!Array.isArray(texts)) return json({ error: "texts must be a list" }, 400);
+					const t = applyTextEdits(result.document, texts);
+					result.document = t.document;
+					textsChanged = t.changed;
+				}
+				copyFileSync(cwi, `${cwi}.bak`);
+				writeFileSync(cwi, JSON.stringify(result.document, null, 2));
+				return json({ ...result.summary, textsChanged });
 			}
 
 			const options = parseUiOptions(body.options);
