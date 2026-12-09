@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CWIDocument } from "@opencaptions/types";
 import { applyReview, applyTextEdits, renderReview } from "./review.js";
-import { buildBurnArgs, parseProbe } from "./video.js";
+import { LIBASS_FILTER_LINE, buildBurnArgs, parseProbe } from "./video.js";
 
 function word(text: string, start: number, emphasis = false) {
 	return { text, start, end: start + 0.4, weight: 400, size: 1, emphasis };
@@ -215,5 +215,18 @@ describe("applyTextEdits", () => {
 	test("rejects empty text and unknown captions", () => {
 		expect(() => applyTextEdits(makeDoc(), [{ index: 0, text: "  " }])).toThrow(/empty/);
 		expect(() => applyTextEdits(makeDoc(), [{ index: 99, text: "x" }])).toThrow(/No caption/);
+	});
+});
+
+describe("burn helpers", () => {
+	test("libass check matches the ass filter line in ffmpeg -filters output", () => {
+		const line = LIBASS_FILTER_LINE;
+		expect(
+			line.test(
+				" ... ass               V->V       Render ASS subtitles onto input video using the libass library.",
+			),
+		).toBe(true);
+		expect(line.test(" ... assorted          V->V       Not the filter")).toBe(false);
+		expect(line.test(" T.C subtitles         V->V       Render text subtitles")).toBe(false);
 	});
 });

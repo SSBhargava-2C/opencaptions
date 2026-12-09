@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { ffmpegBin, ffmpegHasLibass } from "./video.js";
 
 // ============================================================================
 // ANSI helpers (mirrored from index.ts)
@@ -138,6 +139,8 @@ const PYTHON_PACKAGES = [
 	"librosa",
 	"fer",
 	"opencv-python-headless",
+	// faster-whisper calls av.open(metadata_errors=...), which PyAV 16+ rejects.
+	"av>=14,<16",
 ];
 
 export async function cmdSetup(): Promise<void> {
@@ -382,6 +385,19 @@ export async function cmdDoctor(): Promise<void> {
 			name: "FFmpeg",
 			ok,
 			detail,
+		});
+
+		// Burning captions needs the libass `ass` filter, which Homebrew's plain ffmpeg lacks.
+		const bin = ffmpegBin();
+		const hasAss = ok && ffmpegHasLibass(bin);
+		checks.push({
+			name: "FFmpeg libass (burn-in)",
+			ok: hasAss,
+			detail: hasAss
+				? bin === "ffmpeg"
+					? "available"
+					: `using ${bin}`
+				: "missing: brew install ffmpeg-full",
 		});
 	}
 

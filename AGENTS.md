@@ -46,7 +46,7 @@ packages/
 bun install                                      # Install deps
 turbo build                                      # Build all packages
 bun run packages/cli/src/index.ts --help         # CLI help
-bun run packages/cli/src/index.ts ui                # Local web UI: pick a file by path, set layout, preview a frame, burn
+bun run packages/cli/src/index.ts ui                # Web UI + /api/v1 (video library, job queue, CWI viewer); --host 0.0.0.0 for phones. See docs/API.md
 bun run packages/cli/src/index.ts caption <video>   # Raw video in, captioned MP4 out (generate + burn-in; portrait aware)
 bun run packages/cli/src/index.ts review <cwi.json> # Write editable review file (words, speakers, *emphasis*)
 bun run packages/cli/src/index.ts apply <cwi.json> <review.txt> --video <video>  # Apply fixes, record corrections, re-burn
@@ -90,6 +90,7 @@ Pipeline works with zero Python deps. Each adds a layer:
 4. **Layered degradation**: Pipeline works with nothing installed, improves with each dep added.
 5. **Tracing is the moat**: Correction data → learned mapper training data.
 6. **Lighthouse model**: We measure, not certify. Validation report URL is the artifact.
+7. **Library + job queue (cli/library.ts, jobs.ts)**: `ui` keeps videos and jobs in SQLite (`bun:sqlite`, `~/.opencaptions/library.db`); jobs run one at a time via the CLI and progress is parsed from its `[n/total]` step lines (progress.ts). Keep that line format stable.
 
 ## Linear Tickets (BRO-520 through BRO-546)
 

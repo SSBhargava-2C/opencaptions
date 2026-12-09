@@ -174,12 +174,17 @@ export const rulesMapper: IntentMapper = (
 // Pipeline
 // ============================================================================
 
+/** A pipeline stage, as reported to PipelineConfig.onStage. */
+export type PipelineStage = "transcript" | "diarization" | "extraction" | "mapping";
+
 /** Configuration for the Pipeline constructor. */
 export type PipelineConfig = {
 	transcript: TranscriptBackend;
 	diarization: DiarizationBackend;
 	extractor: IntentExtractorBackend;
 	mapper?: IntentMapper;
+	/** Called as each stage starts and finishes (with its duration), for progress display. */
+	onStage?: (stage: PipelineStage, event: "start" | "done", ms?: number) => void;
 };
 
 /** Shortest duration given to a word that the transcriber reported with no length. */
@@ -217,8 +222,10 @@ export class Pipeline {
 	private readonly diarization: DiarizationBackend;
 	private readonly extractor: IntentExtractorBackend;
 	private readonly mapper: IntentMapper;
+	private readonly onStage?: PipelineConfig["onStage"];
 
 	constructor(config: PipelineConfig) {
+		this.onStage = config.onStage;
 		this.transcript = config.transcript;
 		this.diarization = config.diarization;
 		this.extractor = config.extractor;
@@ -235,7 +242,19 @@ export class Pipeline {
 			validation_ms: 0,
 		};
 
+		const emit = (stage: PipelineStage, event: "start" | "done", ms?: number) => {
+			try {
+				this.onStage?.(stage, event, ms);
+			} catch {
+				// progress display must never break the pipeline
+			}
+		};
+
+		// Speaker detection needs only the audio, so let it start alongside transcription.
+		this.diarization.prefetch?.(input);
+
 		// Stage 1: Transcription
+		emit("transcript", "start");
 		const t0 = performance.now();
 		let rawTranscript = await this.transcript.transcribe(input);
 		if (options?.reference_text) {
@@ -243,16 +262,21 @@ export class Pipeline {
 		}
 		rawTranscript = { ...rawTranscript, words: repairWordTimings(rawTranscript.words) };
 		stages.transcript_ms = performance.now() - t0;
+		emit("transcript", "done", stages.transcript_ms);
 
 		// Stage 2: Diarization
+		emit("diarization", "start");
 		const t1 = performance.now();
 		const diarizedTranscript = await this.diarization.diarize(rawTranscript, input);
 		stages.diarization_ms = performance.now() - t1;
+		emit("diarization", "done", stages.diarization_ms);
 
 		// Stage 3: Intent extraction
+		emit("extraction", "start");
 		const t2 = performance.now();
 		const intentFrames = await this.extractor.extract(diarizedTranscript, input);
 		stages.extraction_ms = performance.now() - t2;
+		emit("extraction", "done", stages.extraction_ms);
 
 		// Derive unique speaker IDs in order of first appearance
 		const seenSpeakers = new Map<string, number>();
@@ -298,6 +322,7 @@ export class Pipeline {
 		}
 
 		// Stage 4: Map IntentFrames → CWIWords and build CaptionEvents
+		emit("mapping", "start");
 		const t3 = performance.now();
 		const captions: CaptionEvent[] = [];
 
@@ -352,6 +377,7 @@ export class Pipeline {
 			}
 		}
 		stages.mapping_ms = performance.now() - t3;
+		emit("mapping", "done", stages.mapping_ms);
 
 		// Stage 5: Validation (placeholder — actual validation done by @opencaptions/spec)
 		const t4 = performance.now();

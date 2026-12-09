@@ -21,9 +21,9 @@
 import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createV1Backends } from "@opencaptions/backend-av";
+import { createV1Backends, onPythonLog, singleSpeakerHint } from "@opencaptions/backend-av";
 import { createTribeBackend, neuralMapper } from "@opencaptions/backend-tribe";
-import { Pipeline } from "@opencaptions/pipeline";
+import { Pipeline, type PipelineStage } from "@opencaptions/pipeline";
 import { rulesMapper } from "@opencaptions/pipeline";
 import {
 	TerminalRenderer,
@@ -38,7 +38,7 @@ import type { CWIDocument } from "@opencaptions/types";
 import { applyReview, renderReview } from "./review.js";
 import { cmdDoctor, cmdSetup } from "./setup.js";
 import { startUiServer } from "./ui.js";
-import { burnCaptions, hasRobotoFlex, probeVideo } from "./video.js";
+import { burnCaptions, hasRobotoFlex, probeDuration, probeVideo } from "./video.js";
 
 // ============================================================================
 // CLI Helpers
@@ -69,7 +69,7 @@ function printUsage() {
 ${BOLD}opencaptions${RESET} — Feel the film. Render the intent.
 
 ${BOLD}Usage:${RESET}
-  opencaptions ui [--port <n>] [--no-open]
+  opencaptions ui [--port <n>] [--host <addr>] [--no-open]
   opencaptions caption <video> [--output <out.mp4>] [--regen] [--speakers <n>] [layout flags]
   opencaptions review <file.cwi.json> [--output <file.review.txt>]
   opencaptions apply <file.cwi.json> <file.review.txt> [--video <video>] [--output <out.mp4>]
@@ -100,6 +100,23 @@ ${BOLD}Options:${RESET}
 // ============================================================================
 // Commands
 // ============================================================================
+
+/**
+ * Progress lines look like "[2/5] Detecting speakers...". The web UI reads the
+ * "[n/total]" marker to drive its progress bar, so keep the format stable.
+ * `caption` sets the total to 5 (four pipeline stages plus the burn).
+ */
+let stepTotal = 4;
+function step(n: number, label: string) {
+	print(`${CYAN}[${n}/${stepTotal}]${RESET} ${label}`);
+}
+
+const STAGE_STEPS: Record<PipelineStage, { n: number; start: string; done: string } | undefined> = {
+	transcript: { n: 1, start: "Transcribing speech...", done: "Transcript" },
+	diarization: { n: 2, start: "Detecting speakers...", done: "Speakers" },
+	extraction: { n: 3, start: "Reading tone, pitch and emotion...", done: "Intent" },
+	mapping: { n: 4, start: "Building captions...", done: "Mapping" },
+};
 
 async function cmdGenerate(args: string[]): Promise<string> {
 	const videoPath = args[0];
@@ -153,11 +170,24 @@ async function cmdGenerate(args: string[]): Promise<string> {
 	const extractor = isNeural ? createTribeBackend() : avBackends.extractor;
 	const mapper = isNeural ? neuralMapper : rulesMapper;
 
+	if (singleSpeakerHint()) {
+		print(`${DIM}One speaker set: skipping speaker detection.${RESET}`);
+	} else {
+		print(`${DIM}Speaker detection runs alongside transcription.${RESET}`);
+	}
+	onPythonLog((line) => print(`${DIM}    ${line}${RESET}`));
+
 	const pipeline = new Pipeline({
 		transcript: avBackends.transcript,
 		diarization: avBackends.diarization,
 		extractor,
 		mapper,
+		onStage: (stage, event, ms) => {
+			const info = STAGE_STEPS[stage];
+			if (!info) return;
+			if (event === "start") step(info.n, info.start);
+			else printSuccess(`${info.done.padEnd(14)} ${((ms ?? 0) / 1000).toFixed(1)}s`);
+		},
 	});
 
 	const startTime = performance.now();
@@ -170,14 +200,11 @@ async function cmdGenerate(args: string[]): Promise<string> {
 
 		const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
 
-		printSuccess(`Pipeline complete in ${elapsed}s`);
+		onPythonLog(undefined);
 		print("");
-		printSuccess(`Transcript     ${(result.trace.stages.transcript_ms / 1000).toFixed(1)}s`);
 		printSuccess(
-			`Diarization    ${(result.trace.stages.diarization_ms / 1000).toFixed(1)}s  ${result.trace.input.speaker_count} speakers`,
+			`Pipeline complete in ${elapsed}s  (${result.trace.input.speaker_count} speaker${result.trace.input.speaker_count === 1 ? "" : "s"})`,
 		);
-		printSuccess(`Intent         ${(result.trace.stages.extraction_ms / 1000).toFixed(1)}s`);
-		printSuccess(`Mapping        ${(result.trace.stages.mapping_ms / 1000).toFixed(1)}s`);
 
 		// Validate
 		const report = validate(result.document);
@@ -403,13 +430,23 @@ async function burnFromDocument(
 	const output = resolve(
 		argValue(args, "--output") ?? videoPath.replace(/\.[^.]+$/, ".captioned.mp4"),
 	);
-	print(`${DIM}Burning captions with ffmpeg...${RESET}`);
+	step(stepTotal, "Burning captions into the video...");
+	let lastShown = -10;
+	const burnStart = performance.now();
 	await burnCaptions({
 		video: resolve(videoPath),
 		assFile: assPath,
 		output,
 		fontsDir: fontsDir ? resolve(fontsDir) : undefined,
+		duration: await probeDuration(resolve(videoPath)),
+		onProgress: (pct) => {
+			// every 5% keeps the log short; the UI shows the latest value
+			if (pct < 100 && pct - lastShown < 5) return;
+			lastShown = pct;
+			if (pct < 100) print(`${DIM}    Burning ${pct}%${RESET}`);
+		},
 	});
+	printSuccess(`Burn           ${((performance.now() - burnStart) / 1000).toFixed(1)}s`);
 	return output;
 }
 
@@ -421,6 +458,7 @@ async function cmdCaption(args: string[]) {
 		process.exit(2);
 	}
 	const cwiPath = videoPath.replace(/\.[^.]+$/, ".cwi.json");
+	stepTotal = 5;
 
 	try {
 		if (existsSync(resolve(cwiPath)) && !args.includes("--regen")) {
@@ -531,13 +569,25 @@ async function cmdApply(args: string[]) {
 
 async function cmdUi(args: string[]) {
 	const port = Number.parseInt(argValue(args, "--port") ?? "4173", 10);
+	const host = argValue(args, "--host") ?? "127.0.0.1";
 	try {
-		const { url } = startUiServer(Number.isFinite(port) ? port : 4173);
-		printSuccess(`OpenCaptions UI running at ${CYAN}${url}${RESET}`);
+		const server = startUiServer({ port: Number.isFinite(port) ? port : 4173, host });
+		printSuccess(`OpenCaptions UI running at ${CYAN}${server.url}${RESET}`);
+		print(`${DIM}Library: ${server.library.home}/library.db${RESET}`);
+		if (server.lanUrls.length) {
+			print(`\n${BOLD}API for other devices${RESET} (same network):`);
+			for (const u of server.lanUrls) print(`  ${CYAN}${u}/api/v1${RESET}`);
+			print(`  Header: ${BOLD}Authorization: Bearer ${server.token}${RESET}`);
+			print(`${DIM}  Token saved in ${server.library.home}/api-token. See docs/API.md.${RESET}`);
+		} else {
+			print(
+				`${DIM}Only this computer can connect. Use --host 0.0.0.0 to let phones on your network use the API.${RESET}`,
+			);
+		}
 		print(`${DIM}Press Ctrl+C to stop.${RESET}`);
 		if (!args.includes("--no-open")) {
 			const opener = process.platform === "darwin" ? "open" : "xdg-open";
-			spawn(opener, [url], { stdio: "ignore", detached: true })
+			spawn(opener, [server.url], { stdio: "ignore", detached: true })
 				.on("error", () => {})
 				.unref();
 		}

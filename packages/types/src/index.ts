@@ -495,6 +495,11 @@ export interface TranscriptBackend {
 
 export interface DiarizationBackend {
 	diarize(transcript: RawTranscript, input: VideoInput): Promise<DiarizedTranscript>;
+	/**
+	 * Optional: start work that needs only the audio (not the transcript), so the
+	 * pipeline can run it alongside transcription. diarize() then reuses the result.
+	 */
+	prefetch?(input: VideoInput): void;
 }
 
 export interface IntentExtractorBackend {
