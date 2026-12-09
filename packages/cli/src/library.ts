@@ -179,12 +179,12 @@ export class Library {
 	 * Remove a video record (and its jobs). Uploaded videos also lose their folder on
 	 * disk; videos registered in place from elsewhere on the computer are never deleted.
 	 */
-	deleteVideo(id: string): boolean {
+	deleteVideo(id: string, opts: { keepFiles?: boolean } = {}): boolean {
 		const v = this.getVideo(id);
 		if (!v) return false;
 		this.db.query("DELETE FROM videos WHERE id = ?").run(id);
 		const folder = dirname(v.path);
-		if (v.source === "upload" && dirname(folder) === uploadsDir(this.home)) {
+		if (!opts.keepFiles && v.source === "upload" && dirname(folder) === uploadsDir(this.home)) {
 			rmSync(folder, { recursive: true, force: true });
 		}
 		return true;

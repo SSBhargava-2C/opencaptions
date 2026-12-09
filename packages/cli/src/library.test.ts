@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Library, uploadsDir } from "./library.js";
@@ -112,6 +113,27 @@ describe("remoteSafeOptions", () => {
 	});
 });
 
+/** A real one-second video, so upload validation (ffprobe) accepts it. Null without ffmpeg. */
+const tinyVideo: Uint8Array | null = (() => {
+	const dir = mkdtempSync(join(tmpdir(), "oc-vid-"));
+	const out = join(dir, "tiny.mp4");
+	const r = spawnSync("ffmpeg", [
+		"-v",
+		"error",
+		"-y",
+		"-f",
+		"lavfi",
+		"-i",
+		"color=c=black:s=64x64:d=1",
+		"-pix_fmt",
+		"yuv420p",
+		out,
+	]);
+	const bytes = r.status === 0 && existsSync(out) ? new Uint8Array(readFileSync(out)) : null;
+	rmSync(dir, { recursive: true, force: true });
+	return bytes;
+})();
+
 describe("HTTP API", () => {
 	/** A stand-in for the CLI: prints progress lines and writes the outputs. */
 	function stubCli(): string[] {
@@ -139,54 +161,72 @@ writeFileSync(output, "captioned");
 		throw new Error("job did not finish");
 	}
 
-	test("upload, caption, follow progress, fetch cwi.json and the output, delete", async () => {
+	test.skipIf(!tinyVideo)(
+		"upload, caption, follow progress, fetch cwi.json and the output, delete",
+		async () => {
+			const srv = startUiServer({ port: 0, home, cli: stubCli() });
+			const base = srv.url;
+			try {
+				const up = await fetch(`${base}/api/v1/videos?name=match.mp4`, {
+					method: "POST",
+					body: tinyVideo as Uint8Array,
+				});
+				expect(up.status).toBe(201);
+				const video = (await up.json()) as Json;
+				expect(video.name).toBe("match.mp4");
+				expect(video.has_captions).toBe(false);
+
+				const list = (await (await fetch(`${base}/api/v1/videos`)).json()) as Json;
+				expect(list.videos.map((v: { id: string }) => v.id)).toContain(video.id);
+
+				const start = await fetch(`${base}/api/v1/videos/${video.id}/jobs`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ options: { position: "top" } }),
+				});
+				expect(start.status).toBe(202);
+				const job = (await start.json()) as Json;
+
+				const done = await waitForJob(base, job.id);
+				expect(done.status).toBe("done");
+				expect(done.percent).toBe(100);
+				expect(done.output_url).toBe(`/api/v1/jobs/${job.id}/output`);
+
+				const cwi = await fetch(`${base}/api/v1/videos/${video.id}/cwi`);
+				expect(cwi.status).toBe(200);
+				expect(((await cwi.json()) as Json).version).toBe("1.0");
+
+				const out = await fetch(`${base}${done.output_url}`);
+				expect(await out.text()).toBe("captioned");
+
+				const detail = (await (await fetch(`${base}/api/v1/videos/${video.id}`)).json()) as Json;
+				expect(detail.has_captions).toBe(true);
+				expect(detail.jobs).toHaveLength(1);
+				expect(detail.urls.captioned).toBe(done.output_url);
+
+				const withLog = (await (await fetch(`${base}/api/v1/jobs/${job.id}?log=1`)).json()) as Json;
+				expect(withLog.log).toContain("[1/5] Transcribing speech...");
+
+				expect(
+					(await fetch(`${base}/api/v1/videos/${video.id}`, { method: "DELETE" })).status,
+				).toBe(204);
+				expect((await fetch(`${base}/api/v1/videos/${video.id}`)).status).toBe(404);
+			} finally {
+				srv.stop();
+			}
+		},
+	);
+
+	test("rejects a file that is not a playable video, and leaves nothing behind", async () => {
 		const srv = startUiServer({ port: 0, home, cli: stubCli() });
-		const base = srv.url;
 		try {
-			const up = await fetch(`${base}/api/v1/videos?name=match.mp4`, {
+			const r = await fetch(`${srv.url}/api/v1/videos?name=broken.mp4`, {
 				method: "POST",
-				body: "fake video bytes",
+				body: "x",
 			});
-			expect(up.status).toBe(201);
-			const video = (await up.json()) as Json;
-			expect(video.name).toBe("match.mp4");
-			expect(video.has_captions).toBe(false);
-
-			const list = (await (await fetch(`${base}/api/v1/videos`)).json()) as Json;
-			expect(list.videos.map((v: { id: string }) => v.id)).toContain(video.id);
-
-			const start = await fetch(`${base}/api/v1/videos/${video.id}/jobs`, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ options: { position: "top" } }),
-			});
-			expect(start.status).toBe(202);
-			const job = (await start.json()) as Json;
-
-			const done = await waitForJob(base, job.id);
-			expect(done.status).toBe("done");
-			expect(done.percent).toBe(100);
-			expect(done.output_url).toBe(`/api/v1/jobs/${job.id}/output`);
-
-			const cwi = await fetch(`${base}/api/v1/videos/${video.id}/cwi`);
-			expect(cwi.status).toBe(200);
-			expect(((await cwi.json()) as Json).version).toBe("1.0");
-
-			const out = await fetch(`${base}${done.output_url}`);
-			expect(await out.text()).toBe("captioned");
-
-			const detail = (await (await fetch(`${base}/api/v1/videos/${video.id}`)).json()) as Json;
-			expect(detail.has_captions).toBe(true);
-			expect(detail.jobs).toHaveLength(1);
-			expect(detail.urls.captioned).toBe(done.output_url);
-
-			const withLog = (await (await fetch(`${base}/api/v1/jobs/${job.id}?log=1`)).json()) as Json;
-			expect(withLog.log).toContain("[1/5] Transcribing speech...");
-
-			expect((await fetch(`${base}/api/v1/videos/${video.id}`, { method: "DELETE" })).status).toBe(
-				204,
-			);
-			expect((await fetch(`${base}/api/v1/videos/${video.id}`)).status).toBe(404);
+			expect(r.status).toBe(400);
+			expect(((await r.json()) as Json).error).toContain("not a playable video");
+			expect(srv.library.listVideos()).toHaveLength(0);
 		} finally {
 			srv.stop();
 		}
