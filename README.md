@@ -83,7 +83,7 @@ Each dependency you install makes the captions feel more:
 ## CLI Commands
 
 ```
-opencaptions ui [--port <n>] [--no-open]                    # Local web UI
+opencaptions ui [--port <n>] [--host <addr>] [--no-open]    # Web UI + HTTP API (docs/API.md)
 opencaptions caption <video> [--output <out.mp4>] [--regen] # Generate + burn in captions
 opencaptions generate <video> [--output <file.cwi.json>] [--backend av|tribe] [--reference-text <file>]
 opencaptions review <file.cwi.json> [--output <review.txt>] # Editable file: words, speakers, *emphasis*

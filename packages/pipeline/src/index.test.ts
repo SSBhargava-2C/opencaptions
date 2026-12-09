@@ -7,6 +7,7 @@ import type { DiarizedWord, IntentFrame, Speaker, WordIntent } from "@opencaptio
 import { SPEAKER_COLORS } from "@opencaptions/types";
 import {
 	MIN_WORD_SECONDS,
+	Pipeline,
 	assignSpeakerColors,
 	computeVoiceProfile,
 	lerp,
@@ -350,5 +351,94 @@ describe("repairWordTimings", () => {
 		const out = repairWordTimings(input);
 		expect(out[0].end).toBeGreaterThan(out[0].start);
 		expect(input[0]).toEqual(w(0, 0));
+	});
+});
+
+// ============================================================================
+// Pipeline progress + prefetch
+// ============================================================================
+
+describe("Pipeline progress", () => {
+	const transcript = {
+		words: [{ text: "hi", start: 0, end: 0.5, confidence: 1 }],
+		language: "en",
+		duration: 1,
+		source_backend: "test",
+	};
+	const frame = (speaker_id: string): IntentFrame => ({
+		id: "u0",
+		speaker_id,
+		start: 0,
+		end: 0.5,
+		vocal: {
+			pitch_mean_hz: 150,
+			pitch_normalized: 0.5,
+			volume_mean_db: -20,
+			volume_normalized: 0.5,
+			speech_rate_wpm: 130,
+			pause_before_ms: 0,
+			pause_after_ms: 0,
+		},
+		affect: { valence: 0, arousal: 0.3, dominant_emotion: "neutral", confidence: 0.1 },
+		semantic: { sarcasm_probability: 0, emphasis_words: [] },
+		word_overrides: [],
+		extractor_id: "test",
+		extractor_version: "0",
+	});
+
+	test("reports each stage start and finish in order, and prefetches diarization first", async () => {
+		const events: string[] = [];
+		const pipeline = new Pipeline({
+			transcript: {
+				transcribe: async () => {
+					events.push("transcribe");
+					return transcript;
+				},
+			},
+			diarization: {
+				prefetch: () => events.push("prefetch"),
+				diarize: async (t) => ({
+					words: t.words.map((w) => ({ ...w, speaker_id: "S0" })),
+					segments: [{ speaker_id: "S0", start: 0, end: 1 }],
+					speaker_count: 1,
+					source_backend: "test",
+				}),
+			},
+			extractor: { extract: async () => [frame("S0")] },
+			onStage: (stage, event) => events.push(`${stage}:${event}`),
+		});
+		const result = await pipeline.run({ path: "/x.mp4" });
+		expect(events).toEqual([
+			"prefetch",
+			"transcript:start",
+			"transcribe",
+			"transcript:done",
+			"diarization:start",
+			"diarization:done",
+			"extraction:start",
+			"extraction:done",
+			"mapping:start",
+			"mapping:done",
+		]);
+		expect(result.document.captions.length).toBe(1);
+	});
+
+	test("a throwing progress callback does not break the run", async () => {
+		const pipeline = new Pipeline({
+			transcript: { transcribe: async () => transcript },
+			diarization: {
+				diarize: async (t) => ({
+					words: t.words.map((w) => ({ ...w, speaker_id: "S0" })),
+					segments: [],
+					speaker_count: 1,
+					source_backend: "test",
+				}),
+			},
+			extractor: { extract: async () => [frame("S0")] },
+			onStage: () => {
+				throw new Error("display broke");
+			},
+		});
+		await expect(pipeline.run({ path: "/x.mp4" })).resolves.toBeDefined();
 	});
 });

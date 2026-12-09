@@ -20,6 +20,9 @@ import subprocess
 import tempfile
 import os
 
+# Ops the Apple GPU (MPS) lacks fall back to CPU instead of failing. Must be set before torch loads.
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
 
 def extract_audio(video_path: str) -> str:
     """Extract audio from video as WAV using ffmpeg."""
@@ -72,6 +75,18 @@ def load_pyannote_pipeline(Pipeline, hf_token):
     )
 
 
+def pick_device(torch) -> str:
+    """GPU when available: CUDA, else Apple Silicon (MPS), else CPU. OPENCAPTIONS_DEVICE overrides."""
+    forced = os.environ.get("OPENCAPTIONS_DEVICE", "").strip().lower()
+    if forced:
+        return forced
+    if torch.cuda.is_available():
+        return "cuda"
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
 def diarize_with_pyannote(audio_path: str) -> list[dict]:
     """Run pyannote-audio speaker diarization."""
     try:
@@ -82,11 +97,19 @@ def diarize_with_pyannote(audio_path: str) -> list[dict]:
     hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     pipeline = load_pyannote_pipeline(Pipeline, hf_token)
 
-    print("Running diarization...", file=sys.stderr)
     # Hand pyannote the decoded waveform: pyannote 4 otherwise decodes with torchcodec,
     # which needs specific FFmpeg shared libraries.
     import librosa
     import torch
+
+    device = pick_device(torch)
+    if device != "cpu":
+        try:
+            pipeline.to(torch.device(device))
+        except Exception as e:  # stay on CPU if this pyannote/torch can't move
+            print(f"Could not use {device} ({e}), using CPU", file=sys.stderr)
+            device = "cpu"
+    print(f"Detecting speakers on {device.upper()}...", file=sys.stderr)
 
     samples, sample_rate = librosa.load(audio_path, sr=16000, mono=True)
     audio = {"waveform": torch.from_numpy(samples).unsqueeze(0), "sample_rate": sample_rate}

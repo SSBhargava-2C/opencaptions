@@ -37,6 +37,18 @@ import type {
 
 import { type SubprocessResult, parseJsonOutput } from "./parse-json-output.js";
 
+let pythonLog: ((line: string) => void) | undefined;
+
+/**
+ * Receive the status lines the Python scripts print to stderr ("Loading model...",
+ * "Running diarization..."), as they happen. Library warnings are filtered out.
+ */
+export function onPythonLog(handler: ((line: string) => void) | undefined): void {
+	pythonLog = handler;
+}
+
+const NOISE = /warn|deprecat|^\s|^Traceback|^\[|torchcodec|^\s*$/i;
+
 async function runPython(
 	scriptPath: string,
 	args: string[],
@@ -56,8 +68,15 @@ async function runPython(
 		proc.stdout.on("data", (data: Buffer) => {
 			stdout += data.toString();
 		});
+		let pending = "";
 		proc.stderr.on("data", (data: Buffer) => {
-			stderr += data.toString();
+			const text = data.toString();
+			stderr += text;
+			if (!pythonLog) return;
+			pending += text;
+			const lines = pending.split(/\r?\n/);
+			pending = lines.pop() ?? "";
+			for (const line of lines) if (!NOISE.test(line)) pythonLog(line.trim());
 		});
 
 		if (input) {
@@ -152,16 +171,35 @@ export class WhisperTranscriptBackend implements TranscriptBackend {
 // PyAnnoteDiarizationBackend
 // ============================================================================
 
+/** True when the producer said the video has exactly one speaker, so detection can be skipped. */
+export function singleSpeakerHint(): boolean {
+	return process.env.OPENCAPTIONS_NUM_SPEAKERS?.trim() === "1";
+}
+
 export class PyAnnoteDiarizationBackend implements DiarizationBackend {
+	private pending?: { path: string; result: Promise<SubprocessResult> };
+
+	/** Start speaker detection now; it needs only the audio, not the transcript. */
+	prefetch(input: VideoInput): void {
+		if (singleSpeakerHint()) return;
+		const scriptPath = join(SCRIPTS_DIR, "diarize.py");
+		if (!existsSync(scriptPath)) return;
+		const result = runPython(scriptPath, ["--input", input.path]);
+		result.catch(() => {}); // surfaced when diarize() awaits it
+		this.pending = { path: input.path, result };
+	}
+
 	async diarize(transcript: RawTranscript, input: VideoInput): Promise<DiarizedTranscript> {
 		const scriptPath = join(SCRIPTS_DIR, "diarize.py");
 
-		if (!existsSync(scriptPath)) {
-			// Fallback: assign all words to speaker S0
+		if (singleSpeakerHint() || !existsSync(scriptPath)) {
+			// One speaker (told by the producer), or no script: everything is S0
 			return this.fallbackSingleSpeaker(transcript);
 		}
 
-		const result = await runPython(scriptPath, ["--input", input.path], JSON.stringify(transcript));
+		const prefetched = this.pending?.path === input.path ? this.pending.result : undefined;
+		this.pending = undefined;
+		const result = await (prefetched ?? runPython(scriptPath, ["--input", input.path]));
 
 		const segments = parseJsonOutput<{ segments: SpeakerSegment[] }>(result, "Diarization");
 
