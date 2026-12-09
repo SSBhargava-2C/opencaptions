@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CWIDocument } from "@opencaptions/types";
-import { applyReview, renderReview } from "./review.js";
+import { applyReview, applyTextEdits, renderReview } from "./review.js";
 import { buildBurnArgs, parseProbe } from "./video.js";
 
 function word(text: string, start: number, emphasis = false) {
@@ -164,5 +164,56 @@ describe("review loop", () => {
 		const doc = makeDoc();
 		expect(() => applyReview(doc, "001 [S9] 0:00.0 hi")).toThrow("unknown speaker");
 		expect(() => applyReview(doc, "this is not valid")).toThrow("could not read");
+	});
+});
+
+describe("speaker marking", () => {
+	test("a review file can add a speaker and assign captions to it", () => {
+		const doc = makeDoc();
+		doc.cast = [doc.cast[0]];
+		doc.captions[1].speaker_id = "S0";
+		const text = renderReview(doc)
+			.replace("@S0", "@S1  Rob  #FF6B6B\n@S0")
+			.replace("002 [S0]", "002 [S1]");
+		const r = applyReview(doc, text);
+		expect(r.document.cast.map((s) => s.id)).toEqual(["S0", "S1"]);
+		expect(r.document.cast[1]).toMatchObject({ name: "Rob", color: "#FF6B6B" });
+		expect(r.document.captions[1].speaker_id).toBe("S1");
+	});
+});
+
+describe("applyTextEdits", () => {
+	test("fixes words in place, keeping timing when the count is unchanged", () => {
+		const doc = makeDoc();
+		const r = applyTextEdits(doc, [{ index: 0, text: "Welcome to *a* show" }]);
+		expect(r.changed).toBe(1);
+		expect(r.document.captions[0].words.map((w) => w.text)).toEqual(["Welcome", "to", "a", "show"]);
+		expect(r.document.captions[0].words[2].emphasis).toBe(true);
+		expect(r.document.captions[0].words[2].start).toBe(doc.captions[0].words[2].start);
+		expect(doc.captions[0].words[2].text).toBe("the");
+	});
+
+	test("re-spreads timing when the word count changes", () => {
+		const r = applyTextEdits(makeDoc(), [{ index: 0, text: "Hi there" }]);
+		const w = r.document.captions[0].words;
+		expect(w.map((x) => x.text)).toEqual(["Hi", "there"]);
+		expect(w[0].start).toBe(0);
+		expect(w[1].end).toBeCloseTo(1.6);
+	});
+
+	test("a span of stars emphasizes several words", () => {
+		const r = applyTextEdits(makeDoc(), [{ index: 0, text: "*Welcome to* the show" }]);
+		expect(r.document.captions[0].words.map((w) => w.emphasis)).toEqual([true, true, false, false]);
+	});
+
+	test("an unchanged caption counts as no change", () => {
+		const doc = makeDoc();
+		const text = doc.captions[0].words.map((w) => w.text).join(" ");
+		expect(applyTextEdits(doc, [{ index: 0, text }]).changed).toBe(0);
+	});
+
+	test("rejects empty text and unknown captions", () => {
+		expect(() => applyTextEdits(makeDoc(), [{ index: 0, text: "  " }])).toThrow(/empty/);
+		expect(() => applyTextEdits(makeDoc(), [{ index: 99, text: "x" }])).toThrow(/No caption/);
 	});
 });

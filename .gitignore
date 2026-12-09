@@ -33,3 +33,6 @@ __pycache__/
 
 # Test media (generated, not tracked)
 fixtures/test-media/
+
+# Local sample videos and their outputs (large, not tracked)
+samples/

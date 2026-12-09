@@ -70,11 +70,11 @@ ${BOLD}opencaptions${RESET} — Feel the film. Render the intent.
 
 ${BOLD}Usage:${RESET}
   opencaptions ui [--port <n>] [--no-open]
-  opencaptions caption <video> [--output <out.mp4>] [--regen] [layout flags]
+  opencaptions caption <video> [--output <out.mp4>] [--regen] [--speakers <n>] [layout flags]
   opencaptions review <file.cwi.json> [--output <file.review.txt>]
   opencaptions apply <file.cwi.json> <file.review.txt> [--video <video>] [--output <out.mp4>]
   opencaptions burn <video> [--cwi <file.cwi.json>] [--output <out.mp4>] [layout flags]
-  opencaptions generate <video> [--output <file.cwi.json>] [--backend av|tribe]
+  opencaptions generate <video> [--output <file.cwi.json>] [--backend av|tribe] [--speakers <n>]
   opencaptions validate <file.cwi.json>
   opencaptions annotate <file.cwi.json>
   opencaptions preview <file.cwi.json>
@@ -123,6 +123,23 @@ async function cmdGenerate(args: string[]): Promise<string> {
 	let referenceText: string | undefined = undefined;
 	if (refTextFile) {
 		referenceText = readFileSync(resolve(refTextFile), "utf-8");
+	}
+
+	const speakersArg = argValue(args, "--speakers");
+	if (speakersArg !== undefined) {
+		if (!/^[1-9]\d?$/.test(speakersArg)) {
+			printError("--speakers must be a whole number from 1 to 99");
+			process.exit(2);
+		}
+		// Read by the diarization script as a hint for the speaker count.
+		process.env.OPENCAPTIONS_NUM_SPEAKERS = speakersArg;
+	}
+
+	// Regenerating replaces the captions file, including any speaker or text edits made
+	// by hand, so keep the previous one.
+	if (existsSync(resolve(outputPath))) {
+		copyFileSync(resolve(outputPath), resolve(`${outputPath}.bak`));
+		print(`${DIM}Existing captions backed up to ${outputPath}.bak${RESET}`);
 	}
 
 	const isNeural = backendType === "tribe" || backendType === "neural";
@@ -410,7 +427,7 @@ async function cmdCaption(args: string[]) {
 			print(`${DIM}Reusing ${cwiPath} (pass --regen to re-run the pipeline)${RESET}\n`);
 		} else {
 			const passthrough: string[] = [];
-			for (const flag of ["--backend", "--reference-text"]) {
+			for (const flag of ["--backend", "--reference-text", "--speakers"]) {
 				const v = argValue(args, flag);
 				if (v) passthrough.push(flag, v);
 			}

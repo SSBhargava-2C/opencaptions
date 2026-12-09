@@ -15,6 +15,7 @@
  */
 
 import type { CWIDocument, CWIWord, CaptionEvent, MapperCorrection } from "@opencaptions/types";
+import { addSpeaker } from "./speakers.js";
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
@@ -63,14 +64,18 @@ export type ApplyResult = {
 type Token = { text: string; emphasis: boolean };
 
 function tokenize(text: string): Token[] {
-	return text
-		.split(/\s+/)
-		.filter(Boolean)
-		.map((raw) => {
-			const emphasis = raw.length > 2 && raw.startsWith("*") && raw.endsWith("*");
-			return { text: raw.replace(/^\*+|\*+$/g, ""), emphasis };
-		})
-		.filter((t) => t.text.length > 0);
+	// *word* emphasizes one word; *two words* emphasizes a span (stars on the first and last).
+	let inSpan = false;
+	const tokens: Token[] = [];
+	for (const raw of text.split(/\s+/).filter(Boolean)) {
+		const opens = raw.length > 1 && raw.startsWith("*");
+		const closes = raw.length > 1 && raw.endsWith("*");
+		if (opens) inSpan = true;
+		const word = raw.replace(/^\*+|\*+$/g, "");
+		if (word.length > 0) tokens.push({ text: word, emphasis: inSpan });
+		if (closes) inSpan = false;
+	}
+	return tokens;
 }
 
 /** Rebuild a caption's words from edited tokens. Same count keeps timing exactly. */
@@ -121,13 +126,15 @@ export function applyReview(doc: CWIDocument, reviewText: string): ApplyResult {
 				errors.push(`${where}: cast lines look like "@S0  Host  #6B8AFF"`);
 				return;
 			}
-			const speaker = next.cast.find((s) => s.id === castMatch[1]);
-			if (!speaker) {
-				errors.push(`${where}: unknown speaker "${castMatch[1]}"`);
-				return;
-			}
 			if (!HEX.test(castMatch[3])) {
 				errors.push(`${where}: colour must be #RRGGBB`);
+				return;
+			}
+			let speaker = next.cast.find((s) => s.id === castMatch[1]);
+			if (!speaker) {
+				// A new cast line adds a speaker, so a one-speaker clip can be split by hand.
+				speaker = addSpeaker(next, castMatch[1], castMatch[2], castMatch[3]);
+				summary.castChanges++;
 				return;
 			}
 			if (
@@ -202,4 +209,39 @@ export function applyReview(doc: CWIDocument, reviewText: string): ApplyResult {
 
 	next.captions = next.captions.filter((_, i) => !deletedIndexes.has(i));
 	return { document: next, corrections, summary };
+}
+
+export type TextEdit = { index: number; text: string };
+
+/**
+ * Apply caption text edits (the same *emphasis* markup as the review file) to a copy of the
+ * document. Word count unchanged keeps timing exactly. Throws on a bad index or empty text.
+ */
+export function applyTextEdits(
+	doc: CWIDocument,
+	edits: TextEdit[],
+): { document: CWIDocument; changed: number } {
+	const next: CWIDocument = structuredClone(doc);
+	let changed = 0;
+	for (const edit of edits) {
+		const target = next.captions[edit.index];
+		if (!Number.isInteger(edit.index) || !target) {
+			throw new Error(`No caption ${edit.index + 1}`);
+		}
+		if (typeof edit.text !== "string")
+			throw new Error(`Caption ${edit.index + 1}: text must be a string`);
+		const tokens = tokenize(edit.text);
+		if (tokens.length === 0) {
+			throw new Error(`Caption ${edit.index + 1} is empty. Type some text to keep it.`);
+		}
+		const same =
+			tokens.length === target.words.length &&
+			tokens.every(
+				(t, i) => t.text === target.words[i].text && t.emphasis === !!target.words[i].emphasis,
+			);
+		if (same) continue;
+		target.words = rebuildWords(target.words, tokens);
+		changed++;
+	}
+	return { document: next, changed };
 }

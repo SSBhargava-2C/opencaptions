@@ -54,3 +54,12 @@ describe("isLocalRequest", () => {
 		expect(isLocalRequest(null, null)).toBe(false);
 	});
 });
+
+describe("speaker count hint", () => {
+	test("accepts a count and rejects nonsense", () => {
+		expect(parseUiOptions({ speakers: "2" }).speakers).toBe(2);
+		expect(parseUiOptions({ speakers: "" }).speakers).toBeUndefined();
+		expect(() => parseUiOptions({ speakers: 0 })).toThrow("Number of speakers");
+		expect(() => parseUiOptions({ speakers: "x" })).toThrow("Number of speakers");
+	});
+});
