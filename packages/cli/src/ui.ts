@@ -19,6 +19,7 @@ import { timingSafeEqual } from "node:crypto";
 import {
 	chmodSync,
 	copyFileSync,
+	createWriteStream,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -29,6 +30,8 @@ import {
 } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { exportASS } from "@opencaptions/renderer";
 import type { CWIDocument } from "@opencaptions/types";
 import { JobRunner } from "./jobs.js";
@@ -283,7 +286,8 @@ export function startUiServer(opts: ServerOptions | number): UiServer {
 		mkdirSync(dir, { recursive: true });
 		const dest = join(dir, name);
 		if (body instanceof Blob) await Bun.write(dest, body);
-		else await Bun.write(dest, new Response(body));
+		// Stream to disk. `Bun.write(dest, new Response(stream))` hangs on Bun 1.3.3.
+		else await pipeline(Readable.fromWeb(body as never), createWriteStream(dest));
 		const reject = (error: string) => {
 			rmSync(dir, { recursive: true, force: true });
 			return json({ error }, 400);
