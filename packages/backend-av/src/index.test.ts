@@ -14,7 +14,7 @@ const transcript = {
 describe("single-speaker shortcut", () => {
 	const saved = process.env.OPENCAPTIONS_NUM_SPEAKERS;
 	afterEach(() => {
-		if (saved === undefined) delete process.env.OPENCAPTIONS_NUM_SPEAKERS;
+		if (saved === undefined) Reflect.deleteProperty(process.env, "OPENCAPTIONS_NUM_SPEAKERS");
 		else process.env.OPENCAPTIONS_NUM_SPEAKERS = saved;
 	});
 
@@ -23,7 +23,7 @@ describe("single-speaker shortcut", () => {
 		expect(singleSpeakerHint()).toBe(true);
 		process.env.OPENCAPTIONS_NUM_SPEAKERS = "2";
 		expect(singleSpeakerHint()).toBe(false);
-		delete process.env.OPENCAPTIONS_NUM_SPEAKERS;
+		Reflect.deleteProperty(process.env, "OPENCAPTIONS_NUM_SPEAKERS");
 		expect(singleSpeakerHint()).toBe(false);
 	});
 

@@ -23,6 +23,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
@@ -189,11 +190,21 @@ export function startUiServer(opts: ServerOptions | number): UiServer {
 	const library = new Library(o.home);
 	library.failInterruptedJobs();
 	library.importUploads();
-	// Imported videos have no size/length yet: read them in the background.
+	// Imported videos have no size/length yet: read them in the background. Records
+	// whose file is gone, or is not a readable video, are dropped from the list (the
+	// files themselves are left alone).
 	void (async () => {
 		for (const v of library.listVideos()) {
-			if (v.duration !== null || !existsSync(v.path)) continue;
+			if (!existsSync(v.path)) {
+				library.deleteVideo(v.id, { keepFiles: true });
+				continue;
+			}
+			if (v.duration !== null) continue;
 			const [size, duration] = await Promise.all([probeVideo(v.path), probeDuration(v.path)]);
+			if (!size && !duration) {
+				library.deleteVideo(v.id, { keepFiles: true });
+				continue;
+			}
 			library.updateVideoMeta(v.id, { width: size?.width, height: size?.height, duration });
 		}
 	})().catch(() => {});
@@ -273,8 +284,26 @@ export function startUiServer(opts: ServerOptions | number): UiServer {
 		const dest = join(dir, name);
 		if (body instanceof Blob) await Bun.write(dest, body);
 		else await Bun.write(dest, new Response(body));
-		if (statSync(dest).size === 0) return json({ error: "Empty upload" }, 400);
-		return addProbed(dest, "upload", name);
+		const reject = (error: string) => {
+			rmSync(dir, { recursive: true, force: true });
+			return json({ error }, 400);
+		};
+		if (statSync(dest).size === 0) return reject("Empty upload");
+		// Check it is a real, complete video before it enters the library.
+		const [size, duration] = await Promise.all([probeVideo(dest), probeDuration(dest)]);
+		if (!size || !duration) {
+			return reject(
+				"This file is not a playable video. It may be incomplete (still copying or downloading) or damaged.",
+			);
+		}
+		return library.addVideo({
+			path: dest,
+			name,
+			source: "upload",
+			width: size.width,
+			height: size.height,
+			duration,
+		});
 	}
 
 	// ------------------------------------------------------------------ /api/v1
